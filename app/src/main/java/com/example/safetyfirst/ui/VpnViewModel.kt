@@ -1,134 +1,76 @@
 package com.example.safetyfirst.ui
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.safetyfirst.data.EventStore
+import com.example.safetyfirst.data.Stats
+import com.example.safetyfirst.data.ThreatEvent
+import com.example.safetyfirst.threat.ThreatEngine
+import com.example.safetyfirst.vpn.VpnState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.launch
 
-class VpnViewModel : ViewModel() {
+/**
+ * Everything the Dashboard and Threats screens show. All of it comes from the phone
+ * itself: live state from the VPN service, history from the on-device database.
+ */
+class VpnViewModel(application: Application) : AndroidViewModel(application) {
+    private val store = EventStore.get(application)
 
-    private val _vpnOn = MutableStateFlow(false)
-    val vpnOn: StateFlow<Boolean> = _vpnOn.asStateFlow()
+    val status = VpnState.status
+    val error = VpnState.error
+    val recentLookups = VpnState.recent
+    val privateDnsBypass = VpnState.privateDnsBypass
 
-    fun setVpnOn(on: Boolean) {
-        _vpnOn.value = on
-    }
+    private val _events = MutableStateFlow<List<ThreatEvent>>(emptyList())
+    val events: StateFlow<List<ThreatEvent>> = _events.asStateFlow()
 
-    private val _notifications = MutableStateFlow<List<String>>(emptyList())
-    val notifications: StateFlow<List<String>> = _notifications
+    private val _today = MutableStateFlow(Stats(0, 0, 0))
+    val today: StateFlow<Stats> = _today.asStateFlow()
 
-    fun addNotification(msg: String) {
-        _notifications.value = _notifications.value + msg
-    }
+    private val _week = MutableStateFlow(Stats(0, 0, 0))
+    val week: StateFlow<Stats> = _week.asStateFlow()
 
-    private val _activeThreat = MutableStateFlow<String?>(null)
-    val activeThreat: StateFlow<String?> = _activeThreat.asStateFlow()
+    private val _topThreats = MutableStateFlow<List<Pair<String, Int>>>(emptyList())
+    val topThreats: StateFlow<List<Pair<String, Int>>> = _topThreats.asStateFlow()
 
-    private val acknowledgedThreats =
-        mutableSetOf<String>()
-
-    fun clearThreatPopup() {
-        _activeThreat.value = null
-    }
-
-    private val _events = MutableStateFlow<List<GatewayEvent>>(emptyList())
-    val events: StateFlow<List<GatewayEvent>> = _events.asStateFlow()
-
-    private val _highRiskCount = MutableStateFlow(0)
-    val highRiskCount: StateFlow<Int> = _highRiskCount.asStateFlow()
-
-    private val _mediumRiskCount = MutableStateFlow(0)
-    val mediumRiskCount: StateFlow<Int> = _mediumRiskCount.asStateFlow()
-
-    private val _safeConnectionCount = MutableStateFlow(0)
-    val safeConnectionCount: StateFlow<Int> = _safeConnectionCount.asStateFlow()
-
-    fun clearAnalytics() {
-
-        _highRiskCount.value = 0
-        _mediumRiskCount.value = 0
-        _safeConnectionCount.value = 0
-    }
-
-    fun refreshEvents() {
-
-        ApiClient.fetchEvents { result ->
-
-            if (result != null) {
-
-                _events.value = result
-
-                result.forEach { event ->
-
-                    when {
-
-                        event.verdict.contains(
-                            "BLACKLIST",
-                            ignoreCase = true
-                        ) ||
-
-                                event.verdict.contains(
-                                    "MALWARE",
-                                    ignoreCase = true
-                                ) -> {
-
-                            _highRiskCount.value++
-                        }
-
-                        event.verdict.contains(
-                            "SUSPICIOUS",
-                            ignoreCase = true
-                        ) -> {
-
-                            _mediumRiskCount.value++
-                        }
-
-                        else -> {
-
-                            _safeConnectionCount.value++
-                        }
-                    }
-
-                    if (
-
-                        event.verdict.contains(
-                            "BLACKLIST",
-                            ignoreCase = true
-                        ) ||
-
-                        event.verdict.contains(
-                            "MALWARE",
-                            ignoreCase = true
-                        )
-
-                    ) {
-
-                        val warning =
-                            "Warning!!! Threat detected: ${event.domain}"
-
-                        if (
-                            !_notifications.value.contains(warning)
-                        ) {
-
-                            addNotification(warning)
-
-                            if (
-                                !acknowledgedThreats.contains(
-                                    event.domain
-                                )
-                            ) {
-
-                                _activeThreat.value =
-                                    event.domain
-
-                                acknowledgedThreats.add(
-                                    event.domain
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+    @OptIn(FlowPreview::class)
+    private fun observe() {
+        // Re-query whenever the service records something (at most twice a second).
+        viewModelScope.launch(Dispatchers.IO) {
+            store.changes.debounce(500).collect { reload() }
         }
     }
+
+    init {
+        observe()
+    }
+
+    private fun reload() {
+        _events.value = store.recent()
+        _today.value = store.stats(1)
+        _week.value = store.stats(7)
+        _topThreats.value = store.topThreats(7)
+    }
+
+    fun refresh() = viewModelScope.launch(Dispatchers.IO) {
+        store.flushAllowed()
+        reload()
+    }
+
+    fun allowDomain(domain: String) {
+        val app = getApplication<Application>()
+        AppPrefs.addToAllowlist(app, domain)
+        ThreatEngine.reloadSettings(app)
+    }
+
+    fun clearHistory() = viewModelScope.launch(Dispatchers.IO) { store.clear() }
+
+    fun explain(domain: String): List<String> = ThreatEngine.explain(domain)
 }

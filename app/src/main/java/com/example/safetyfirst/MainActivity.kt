@@ -2,179 +2,120 @@ package com.example.safetyfirst
 
 import android.Manifest
 import android.app.Activity
-import android.app.Application
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.VpnService
-import android.os.Build
 import android.os.Bundle
-import android.util.Log
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
-import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import com.example.safetyfirst.ui.*
+import com.example.safetyfirst.ui.AboutScreen
+import com.example.safetyfirst.ui.AppPrefs
+import com.example.safetyfirst.ui.DashboardScreen
+import com.example.safetyfirst.ui.Routes
+import com.example.safetyfirst.ui.SettingScreen
+import com.example.safetyfirst.ui.SettingsViewModel
+import com.example.safetyfirst.ui.ThreatLogScreen
+import com.example.safetyfirst.ui.ThreatsScreen
+import com.example.safetyfirst.ui.VpnViewModel
 import com.example.safetyfirst.ui.common.Navbar
+import com.example.safetyfirst.vpn.SafetyFirstVpnService
+import com.example.safetyfirst.vpn.VpnState
 
 class MainActivity : ComponentActivity() {
 
-    companion object {
-        private const val VPN_REQUEST_CODE = 100
-        private const val PREFS_NAME = "vpn_state"
-        private const val KEY_VPN_ON = "vpn_on"
-    }
-
     private val vpnViewModel: VpnViewModel by viewModels()
     private val settingsViewModel: SettingsViewModel by viewModels()
-    private lateinit var vpnReceiver: BroadcastReceiver
+
+    // Android shows its own "Allow VPN connection?" dialog the first time.
+    private val vpnPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (it.resultCode == Activity.RESULT_OK) {
+            SafetyFirstVpnService.start(this)
+        } else {
+            Toast.makeText(this, "VPN permission is needed to filter threats", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private val notificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        vpnReceiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                val msg = intent?.getStringExtra("msg") ?: return
-                Log.d("VPN_DEBUG", "Received: $msg")
-                vpnViewModel.addNotification(msg)
-            }
-        }
-
-        registerReceiver(
-            vpnReceiver,
-            IntentFilter("VPN_NOTIF"),
-            RECEIVER_NOT_EXPORTED
-        )
-
-        if (Build.VERSION.SDK_INT >= 33) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                ActivityCompat.requestPermissions(
-                    this,
-                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                    200
-                )
-            }
-        }
-
         enableEdgeToEdge()
 
-        // Restore saved VPN UI state when app opens from notification
-        vpnViewModel.setVpnOn(getSavedVpnState())
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
 
-        if (AppPrefs.getAutoStart(this) && !getSavedVpnState()) {
-            val prepareIntent = VpnService.prepare(this)
-            if (prepareIntent != null) {
-                Log.d("VPN_DEBUG", "Auto-start: requesting VPN permission")
-                startActivityForResult(prepareIntent, VPN_REQUEST_CODE)
-            } else {
-                Log.d("VPN_DEBUG", "Auto-start: permission already granted, starting VPN")
-                startVpnService()
-            }
+        if (savedInstanceState == null && VpnState.status.value == VpnState.Status.OFF &&
+            (AppPrefs.getAutoStart(this) || AppPrefs.getVpnWanted(this))
+        ) {
+            // Only start silently if permission was already granted; never pop a dialog on launch.
+            if (VpnService.prepare(this) == null) SafetyFirstVpnService.start(this)
         }
 
         setContent {
-            AppNavigation(vpnViewModel = vpnViewModel, settingsViewModel = settingsViewModel)
+            AppNavigation(
+                vpnViewModel = vpnViewModel,
+                settingsViewModel = settingsViewModel,
+                onToggleProtection = ::toggleProtection,
+            )
         }
     }
 
-    private fun startVpnService() {
-        val startIntent = Intent(this, SafetyFirstVpnService::class.java)
-        startIntent.action = SafetyFirstVpnService.ACTION_START
-        ContextCompat.startForegroundService(this, startIntent)
-
-        saveVpnState(true)
-        vpnViewModel.setVpnOn(true)
-    }
-
-    private fun saveVpnState(isOn: Boolean) {
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_VPN_ON, isOn)
-            .apply()
-    }
-
-    private fun getSavedVpnState(): Boolean {
-        return getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            .getBoolean(KEY_VPN_ON, false)
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        unregisterReceiver(vpnReceiver)
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-
-        if (requestCode == VPN_REQUEST_CODE) {
-            if (resultCode == Activity.RESULT_OK) {
-                startVpnService()
-            } else {
-                saveVpnState(false)
-                vpnViewModel.setVpnOn(false)
-            }
+    private fun toggleProtection() {
+        if (VpnState.status.value == VpnState.Status.ON || VpnState.status.value == VpnState.Status.STARTING) {
+            SafetyFirstVpnService.stop(this)
+            return
         }
+        val prepare = VpnService.prepare(this)
+        if (prepare != null) vpnPermission.launch(prepare) else SafetyFirstVpnService.start(this)
     }
 }
 
 @Composable
-fun AppNavigation(vpnViewModel: VpnViewModel, settingsViewModel: SettingsViewModel) {
+fun AppNavigation(
+    vpnViewModel: VpnViewModel,
+    settingsViewModel: SettingsViewModel,
+    onToggleProtection: () -> Unit,
+) {
     val navController = rememberNavController()
 
-    val navbar: @Composable () -> Unit = {Navbar(
-        { navController.navigate(Routes.DashboardScreen) },
-        { navController.navigate(Routes.ThreatsScreen) },
-        { navController.navigate(Routes.SettingScreen) },
-    )}
+    fun go(route: String) = navController.navigate(route) {
+        popUpTo(Routes.DashboardScreen)
+        launchSingleTop = true
+    }
 
-    NavHost(
-        navController = navController,
-        startDestination = Routes.DashboardScreen
-    ) {
+    val navbar: @Composable () -> Unit = {
+        Navbar(
+            { go(Routes.DashboardScreen) },
+            { go(Routes.ThreatsScreen) },
+            { go(Routes.SettingScreen) },
+        )
+    }
+
+    NavHost(navController = navController, startDestination = Routes.DashboardScreen) {
         composable(Routes.DashboardScreen) {
-            DashboardScreen(
-                vpnViewModel = vpnViewModel,
-                navbar = navbar
-            )
+            DashboardScreen(vpnViewModel, onToggleProtection, navbar)
         }
-
         composable(Routes.ThreatsScreen) {
-            ThreatsScreen(
-                navbar = navbar,
-                threatsLogNavigate = { navController.navigate(Routes.ThreatLogScreen) }
-            )
+            ThreatsScreen(vpnViewModel, navbar) { navController.navigate(Routes.ThreatLogScreen) }
         }
-
-        composable(Routes.SettingScreen) {
-            SettingScreen(
-                settingsViewModel = settingsViewModel,
-                vpnViewModel = vpnViewModel,
-                navbar = navbar,
-                aboutNavigate = { navController.navigate(Routes.AboutScreen) }
-            )
-        }
-
         composable(Routes.ThreatLogScreen) {
-            ThreatLogScreen(
-                navbar = navbar
-            )
+            ThreatLogScreen(vpnViewModel, navbar)
         }
-
+        composable(Routes.SettingScreen) {
+            SettingScreen(settingsViewModel, vpnViewModel, navbar) { navController.navigate(Routes.AboutScreen) }
+        }
         composable(Routes.AboutScreen) {
-            AboutScreen(
-                backClick = { navController.navigate(Routes.SettingScreen) }
-            )
+            AboutScreen(backClick = { navController.popBackStack() })
         }
     }
 }

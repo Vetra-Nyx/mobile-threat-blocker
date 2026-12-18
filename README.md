@@ -9,22 +9,24 @@ Mobile users are frequently exposed to phishing websites, malware-hosting domain
 Safety First was developed to provide proactive protection by leveraging threat intelligence feeds to identify and block known malicious domains before users establish a connection.
 
 ## Features:
-- Real-time malicious domain detection
-- Threat intelligence feed integration
-- Website blocking capabilities
-- User-friendly mobile interface
-- Security event logging
+- Real-time malicious domain blocking, entirely on the device
+- Free, auto-updating threat intelligence feeds (checked every 1–24 hours; downloaded only when a new version is published)
+- On-device AI that flags brand-new threats that aren't on any list yet
+- No server, no account, no cost to run
+- Threat alerts with one-tap "trust this site"
+- Security event log with plain-language warning signs
+- Weekly security reports
 - Configurable protection settings
 
 ## Technologies Used:
-- Android Studio
-- Java
+- Android Studio, Kotlin, Jetpack Compose
+- Android VpnService (local, DNS-only)
+- WorkManager (background feed updates and weekly reports)
+- SQLite (on-device event log)
+- Python + scikit-learn (training the on-device model)
+- Public Suffix List
+- Threat intelligence feeds: HaGeZi TIF, Phishing Army, OpenPhish
 - GitHub
-- VPN Service Framework
-- DNS Monitoring
-- SNI Analysis
-- Threat Intelligence Feeds
-
 
 ## Security Considerations:
 The application was designed to address:
@@ -34,20 +36,56 @@ The application was designed to address:
 - Unsafe browsing destinations
 
 ## Limitations:
-- Cannot detect previously unknown malicious domains
-- Depends on the quality and freshness of threat intelligence feeds
-- Does not inspect encrypted content
+- Sees domain names only (DNS), not full URLs or page content
+- The AI only looks at the domain name, so it misses threats on normal-looking domains; the feeds cover many of those
+- Apps that use their own encrypted DNS, or Android's Private DNS set to a specific hostname, bypass the filter (the app warns about the second case)
+- Depends on the quality and freshness of the public threat feeds
 
 ## Security Capabilities:
-The application successfully:
-- Monitors DNS and SNI traffic
-- Evaluates domains against threat intelligence feeds
-- Categorizes threats by severity level
+The application:
+- Filters every DNS lookup on the device through a local VPN
+- Checks domains (and their parent domains) against ~430,000 known-bad domains from free feeds
+- Scores unknown domains with an on-device machine-learning model
+- Categorizes threats as High (blocked), Medium (flagged) and Low (safe) risk
 - Generates real-time threat alerts
-- Logs security events for user review
+- Logs security events for user review (kept on-device for 30 days)
 - Produces weekly security summaries
-- Provides VPN connection health monitoring
+- Reports VPN connection status
 
+## How It Works (v2: on-device redesign)
+
+Version 1 sent all of the phone's traffic to a gateway server in the cloud and checked domains against a one-time CSV export from URLhaus. That had three problems: the server cost money, the list never updated (and URLhaus has since retired that export), and the app's statistics screens called an endpoint that didn't exist. Version 2 moves everything onto the phone.
+
+```
+ app asks "where is evil.com?"
+        │  (Android sends DNS to the VPN's DNS server, 10.111.222.2)
+        ▼
+ SafetyFirstVpnService ── only DNS is routed here; all other traffic goes direct
+        │
+        ▼
+ ThreatEngine
+   1. your allowlist          → allow
+   2. threat feeds (+parents) → BLOCK   (answer "no such domain")
+   3. on-device AI model      → flag or block high-risk
+        │
+        ├── allowed → forwarded to the network's normal DNS resolver
+        └── result  → live dashboard, SQLite threat log, notification
+```
+
+**Threat feeds** (`feeds/`): FeedUpdateWorker runs on a schedule (default every 6 hours). Each check is a conditional HTTP request (ETag / If-Modified-Since). If the publisher hasn't released anything new, the server replies `304 Not Modified` and nothing is downloaded. Each feed is stored as a sorted array of 64-bit hashes (about 8 bytes per domain) and searched with binary search.
+
+**On-device AI** (`threat/DomainModel.kt`, `ml/`): a logistic-regression model over hashed character n-grams of the registrable domain (`example.co.uk`, not `cdn.a.example.co.uk`). It was trained on about 340k malicious domains from the feeds and the Tranco top 1M as the benign set. On held-out data it catches about 51% of unlisted malicious domains while flagging 1% of unpopular safe sites, and auto-blocks about 23% at a 0.1% false-alarm rate (AUC 0.90; see `ml/metrics.json`). The top 20k sites are never flagged. Retrain with:
+
+```
+python -m venv .venv && .venv/Scripts/pip install numpy scipy scikit-learn
+.venv/Scripts/python ml/train.py
+```
+
+`DomainModelParityTest` checks that Kotlin and Python produce identical features and scores.
+
+## Building
+
+Open the project in Android Studio, or run `./gradlew assembleDebug`. Unit tests: `./gradlew testDebugUnitTest`.
 
 ## My Contributions:
 Served as a project co-lead and cybersecurity-focused developer throughout the project lifecycle.

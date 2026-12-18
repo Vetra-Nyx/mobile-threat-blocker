@@ -36,3 +36,11 @@ google-services.json
 # server files
 *.pcap
 *.out
+
+# macOS
+.DS_Store
+
+# Model training
+ml/data/
+.venv/
+__pycache__/
