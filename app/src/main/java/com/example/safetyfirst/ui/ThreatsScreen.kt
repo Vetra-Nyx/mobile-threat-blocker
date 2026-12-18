@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -22,145 +21,52 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.delay
+import com.example.safetyfirst.threat.Action
+import com.example.safetyfirst.threat.ThreatEngine
 
 @Composable
 fun ThreatsScreen(
-    viewModel: SettingsViewModel = viewModel(),
+    vpnViewModel: VpnViewModel,
     navbar: @Composable () -> Unit,
-    threatsLogNavigate: () -> Unit
+    threatsLogNavigate: () -> Unit,
 ) {
+    LaunchedEffect(Unit) { vpnViewModel.refresh() }
 
-    // connects to live VPN events
-    val vpnViewModel = androidx.lifecycle.viewmodel.compose.viewModel<VpnViewModel>()
-
-    // live events from Azure gateway
+    val week by vpnViewModel.week.collectAsState()
     val events by vpnViewModel.events.collectAsState()
+    val top by vpnViewModel.topThreats.collectAsState()
+    var showSummary by remember { mutableStateOf(false) }
 
-    // refreshes events while screen is open
-    LaunchedEffect(Unit) {
-        while (true) {
-            vpnViewModel.refreshEvents()
-            delay(10000)
-        }
-    }
+    val aiCount = events.count { it.source == ThreatEngine.AI_SOURCE }
+    val latest = events.firstOrNull()
 
-    // HIGH RISK threats
-    val highRiskCount = events.count {
-        it.verdict.contains("BLACKLIST", true) ||
-                it.verdict.contains("MALWARE", true) ||
-                it.verdict.contains("BLOCK", true)
-    }
-
-    // MEDIUM RISK threats
-    val mediumRiskCount = events.count {
-        it.verdict.contains("SUSPICIOUS", true) ||
-                it.verdict.contains("WARN", true)
-    }
-
-    // LOW RISK / SAFE traffic
-    val lowRiskCount = events.count {
-        it.verdict.contains("SAFE", true)
-    }
-
-    // total logged events
-    val totalEvents = events.size
-
-    // latest event
-    val latestEvent = events.lastOrNull()
-
-    // most recent dangerous event
-    val recentThreat = events.lastOrNull {
-        !it.verdict.contains("SAFE", true)
-    }
-
-    // DNS event count
-    val dnsCount = events.count {
-        it.type.contains("DNS", true)
-    }
-
-    // SNI event count
-    val sniCount = events.count {
-        it.type.contains("SNI", true)
-    }
-
-    // controls popup visibility
-    var showSummary by remember {
-        mutableStateOf(false)
-    }
-
-    // summary popup
     if (showSummary) {
-
         AlertDialog(
-            onDismissRequest = {
-                showSummary = false
-            },
-
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showSummary = false
-                    }
-                ) {
-                    Text("Close")
-                }
-            },
-
-            title = {
-                Text("Threat Summary")
-            },
-
+            onDismissRequest = { showSummary = false },
+            confirmButton = { TextButton(onClick = { showSummary = false }) { Text("Close") } },
+            title = { Text("Threat Summary (7 days)") },
             text = {
-
                 Column {
-
-                    Text("High Risk Threats: $highRiskCount")
-
-                    Text("Medium Risk Threats: $mediumRiskCount")
-
-                    Text("Safe Connections: $lowRiskCount")
-
+                    Text("Blocked: ${week.blocked}")
+                    Text("Flagged: ${week.warned}")
+                    Text("Safe lookups: ${week.allowed}")
                     Spacer(modifier = Modifier.height(12.dp))
-
-                    Text("Total Events Logged: $totalEvents")
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Text("DNS Requests: $dnsCount")
-
-                    Text("SNI Requests: $sniCount")
-
+                    Text("Caught by threat feeds: ${events.size - aiCount}")
+                    Text("Caught by on-device AI: $aiCount")
                     Spacer(modifier = Modifier.height(12.dp))
-
-                    if (latestEvent != null) {
-
-                        Text("Latest Domain: ${latestEvent.domain}")
-
-                        Text("Latest Verdict: ${latestEvent.verdict}")
-
-                        Text("Traffic Type: ${latestEvent.type}")
+                    if (top.isNotEmpty()) {
+                        Text("Most frequent:")
+                        top.forEach { (d, n) -> Text("• $d ($n)", fontSize = 13.sp) }
                     }
-
                     Spacer(modifier = Modifier.height(12.dp))
-
-                    if (recentThreat != null) {
-
-                        Text(
-                            text =
-                                "Most Recent Threat: ${recentThreat.domain}"
-                        )
-                    }
-                    else {
-
-                        Text("No recent threats detected")
-                    }
+                    Text(
+                        if (latest != null) "Most recent: ${latest.domain} (${latest.category})"
+                        else "No threats detected yet"
+                    )
                 }
             }
         )
@@ -170,104 +76,50 @@ fun ThreatsScreen(
         modifier = Modifier
             .background(Color(0xFFC0C0C0))
             .fillMaxSize()
-    )
-    {
-        Spacer(modifier = Modifier.padding(40.dp))
+    ) {
+        Spacer(modifier = Modifier.padding(30.dp))
+        Text("Detected Threats", fontSize = 20.sp, modifier = Modifier.padding(horizontal = 20.dp))
         Text(
-            text = "Detected Threats",
-            fontSize = 20.sp
+            "Last 7 days on this device",
+            fontSize = 12.sp,
+            modifier = Modifier.padding(horizontal = 20.dp)
         )
-        Text(
-            text = "Security incidents on your device",
-            fontSize = 12.sp
-        )
-        Column(
-            modifier = Modifier
-                .fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally
+
+        RiskCard("${week.blocked} Threats Blocked", "HIGH RISK", Color(0xBFFF0000))
+        RiskCard("${week.warned} Sites Flagged", "MEDIUM RISK", Color(0xBFFF9800))
+        RiskCard("${week.allowed} Safe Lookups", "LOW RISK", Color(0xBF2196F3))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
-
-            // HIGH RISK CARD
-            Column(
-                modifier = Modifier
-                    .padding(20.dp)
-                    .background(
-                        Color(0xBFFF0000),
-                        shape = RoundedCornerShape(10.dp)
-                    )
-                    .height(100.dp)
-                    .width(350.dp)
-                    .padding(12.dp)
-            ) {
-
-                Text(text = "$highRiskCount Threats Detected")
-
-                Spacer(modifier = Modifier.weight(1f))
-
-                Text(text = "HIGH RISK")
-            }
-
-            // MEDIUM RISK CARD
-            Column(
-                modifier = Modifier
-                    .padding(20.dp)
-                    .background(
-                        Color(0xBFFF9800),
-                        shape = RoundedCornerShape(10.dp)
-                    )
-                    .height(100.dp)
-                    .width(350.dp)
-                    .padding(12.dp)
-            ) {
-
-                Text(text = "$mediumRiskCount Threats Detected")
-
-                Spacer(modifier = Modifier.weight(1f))
-
-                Text(text = "MEDIUM RISK")
-            }
-
-            // LOW RISK CARD
-            Column(
-                modifier = Modifier
-                    .padding(20.dp)
-                    .background(
-                        Color(0xBF2196F3),
-                        shape = RoundedCornerShape(10.dp)
-                    )
-                    .height(100.dp)
-                    .width(350.dp)
-                    .padding(12.dp)
-            ) {
-
-                Text(text = "$lowRiskCount Safe Connections")
-
-                Spacer(modifier = Modifier.weight(1f))
-                Text(text = "LOW RISK")
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(onClick = threatsLogNavigate) {
-                    Text(text = "View Log")
-                }
-
-                Button(
-                    onClick = {
-                        showSummary = true
-                    }
-                ) {
-                    Text(text = "Log summary")
-                }
-            }
+            Button(onClick = threatsLogNavigate) { Text("View Log") }
+            Button(onClick = { showSummary = true }) { Text("Log summary") }
         }
 
         Spacer(modifier = Modifier.weight(1f))
-
         navbar()
     }
+}
+
+@Composable
+private fun RiskCard(title: String, level: String, color: Color) {
+    Column(
+        modifier = Modifier
+            .padding(horizontal = 20.dp, vertical = 10.dp)
+            .fillMaxWidth()
+            .height(100.dp)
+            .background(color, shape = RoundedCornerShape(10.dp))
+            .padding(12.dp)
+    ) {
+        Text(title)
+        Spacer(modifier = Modifier.weight(1f))
+        Text(level)
+    }
+}
+
+fun actionLabel(action: Action) = when (action) {
+    Action.BLOCK -> "Blocked"
+    Action.WARN -> "Flagged"
+    Action.ALLOW -> "Allowed"
 }
